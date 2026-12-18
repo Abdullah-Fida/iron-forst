@@ -77,76 +77,125 @@ export default function AttendancePage() {
   };
 
   // ── SSE Connection ──
+  // The feed is the browser's own line to the server (not the fingerprint
+  // machine). Phones drop it when the screen sleeps or the network changes, so
+  // it reconnects by itself, only shows "Disconnected" after a few seconds
+  // down, and reloads today's lists after a gap so no scan is missed.
   useEffect(() => {
-    const saved = localStorage.getItem('core_gym_user');
-    if (!saved) return;
-    const user = JSON.parse(saved);
-    if (!user.token) return;
+    let es = null;
+    let stopped = false;
+    let retryTimer = null;
+    let banner = null;
+    let retryMs = 2000;
+    let wasDown = false;
 
-    const baseUrl = import.meta.env.VITE_API_URL || '/api';
-    // Go from /api to /api/live/feed
-    const sseUrl = `${baseUrl}/live/feed?token=${encodeURIComponent(user.token)}`;
-
-    const es = new EventSource(sseUrl);
-    eventSourceRef.current = es;
-
-    es.onopen = () => {
-      setSseConnected(true);
-      console.log('📡 SSE Connected');
+    const markDown = () => {
+      wasDown = true;
+      if (!banner) banner = setTimeout(() => setSseConnected(false), 8000);
     };
 
-    es.addEventListener('scan', (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        console.log('🔔 SSE Scan Event:', data);
+    const connect = () => {
+      if (stopped) return;
+      clearTimeout(retryTimer);
+      if (es) es.close();
+      const saved = localStorage.getItem('core_gym_user');
+      const user = saved ? JSON.parse(saved) : null;
+      if (!user?.token) return;
 
-        setLastScan(data);
-        setShowProfile(true);
+      const baseUrl = import.meta.env.VITE_API_URL || '/api';
+      // Go from /api to /api/live/feed
+      const sseUrl = `${baseUrl}/live/feed?token=${encodeURIComponent(user.token)}`;
 
-        // Auto-hide profile after 8 seconds
-        setTimeout(() => setShowProfile(false), 8000);
+      es = new EventSource(sseUrl);
+      eventSourceRef.current = es;
 
-        // Add to appropriate list
-        if (data.access === 'granted') {
-          setHistory(prev => [{
+      es.onopen = () => {
+        clearTimeout(banner);
+        banner = null;
+        retryMs = 2000;
+        setSseConnected(true);
+        if (wasDown) {
+          wasDown = false;
+          fetchHistory(true);
+          fetchAccessLogs();
+        }
+      };
+
+      es.onerror = () => {
+        markDown();
+        // The browser retries by itself unless the connection was refused
+        // outright; then start a fresh one with a growing pause.
+        if (es.readyState === EventSource.CLOSED) {
+          retryTimer = setTimeout(connect, retryMs);
+          retryMs = Math.min(retryMs * 2, 30000);
+        }
+      };
+
+      es.addEventListener('scan', (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          console.log('🔔 SSE Scan Event:', data);
+
+          setLastScan(data);
+          setShowProfile(true);
+
+          // Auto-hide profile after 8 seconds
+          setTimeout(() => setShowProfile(false), 8000);
+
+          // Add to appropriate list
+          if (data.access === 'granted') {
+            setHistory(prev => [{
+              id: data.timestamp,
+              member_id: data.member?.id,
+              check_in_time: data.scanTime,
+              date: new Date().toISOString().split('T')[0],
+              member: data.member,
+              members: data.member,
+            }, ...prev]);
+          }
+
+          // Always add to access logs
+          setAccessLogs(prev => [{
             id: data.timestamp,
             member_id: data.member?.id,
-            check_in_time: data.scanTime,
-            date: new Date().toISOString().split('T')[0],
+            fingerprint_id: data.fingerprintId,
+            timestamp: data.scanTime,
+            device: data.device,
+            status: data.status,
             member: data.member,
-            members: data.member,
           }, ...prev]);
+
+          // Toast
+          if (data.access === 'granted') {
+            toast.success(`✅ ${data.member?.name || 'Member'} — Access Granted`);
+          } else {
+            toast.error(`❌ ${data.member?.name || 'Unknown'} — Access Denied`);
+          }
+        } catch (e) {
+          console.error('SSE parse error:', e);
         }
+      });
 
-        // Always add to access logs
-        setAccessLogs(prev => [{
-          id: data.timestamp,
-          member_id: data.member?.id,
-          fingerprint_id: data.fingerprintId,
-          timestamp: data.scanTime,
-          device: data.device,
-          status: data.status,
-          member: data.member,
-        }, ...prev]);
-
-        // Toast
-        if (data.access === 'granted') {
-          toast.success(`✅ ${data.member?.name || 'Member'} — Access Granted`);
-        } else {
-          toast.error(`❌ ${data.member?.name || 'Unknown'} — Access Denied`);
-        }
-      } catch (e) {
-        console.error('SSE parse error:', e);
-      }
-    });
-
-    es.onerror = () => {
-      setSseConnected(false);
-      console.warn('⚠️ SSE disconnected, will retry...');
     };
 
+    // Coming back to the screen or the network: reconnect straight away
+    const wake = () => {
+      if (document.visibilityState === 'visible' && (!es || es.readyState === EventSource.CLOSED)) {
+        retryMs = 2000;
+        connect();
+      }
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
+    connect();
+
     return () => {
-      es.close();
+      stopped = true;
+      clearTimeout(retryTimer);
+      clearTimeout(banner);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
+      if (es) es.close();
       eventSourceRef.current = null;
     };
   }, []);

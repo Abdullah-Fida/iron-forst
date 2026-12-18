@@ -83,6 +83,7 @@ const getDeviceActivity = () => {
     totalRequestsSinceBoot: totalHits,
     deviceLastSeen: lastKnown ? lastKnown.at : null,
     rejectedUploadsFromUnknownDevices: rejected,
+    connection: deviceSync.connectionHistory(),
     lastRequest: recentHits[0] ? describe(recentHits[0]) : null,
     recent: recentHits.map(describe),
   };

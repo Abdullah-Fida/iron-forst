@@ -45,7 +45,7 @@ const isMissingTable = (err) =>
 
 // ── Tunables (an object so tests can shorten the waits) ──────────────────────
 const T = {
-  SEND_PER_POLL: 20,                 // commands handed over per poll
+  SEND_PER_POLL: 5,                  // commands handed over per poll (more makes the machine slow to answer scans)
   REPLY_TIMEOUT_MS: 3 * 60 * 1000,   // handed over but never confirmed
   PICKUP_TIMEOUT_MS: 15 * 60 * 1000, // queued but the machine never asked
   ONLINE_MS: 90 * 1000,              // seen this recently = online
@@ -54,6 +54,8 @@ const T = {
   LIST_WAIT_MS: 45 * 1000,           // answered "OK" but sent no users
   FULL_SYNC_MAX_MS: 20 * 60 * 1000,
   MAX_KEPT_COMMANDS: 1000,
+  DROP_MS: 60 * 1000,                // silent this long = counted as a connection drop
+  MAX_KEPT_DROPS: 100,
 };
 
 const COMMANDS = {
@@ -75,6 +77,8 @@ const state = {
   fullSync: null,
   pinQueriedAt: new Map(),
   pendingEnrol: new Map(), // pin -> ISO time the machine reported the enrolment
+  drops: [], // { from, to, seconds } — times the machine went quiet (newest last)
+  bootedAt: Date.now(),
 };
 
 let cachedGymId = null;
@@ -98,7 +102,18 @@ function noteSeen(sn, ip, info) {
   const key = normSn(sn);
   if (!isKnownDevice(key)) return;
   const d = state.devices.get(key) || {};
-  d.lastSeenAt = Date.now();
+  const now = Date.now();
+  if (d.lastSeenAt && now - d.lastSeenAt > T.DROP_MS) {
+    const drop = {
+      from: new Date(d.lastSeenAt).toISOString(),
+      to: new Date(now).toISOString(),
+      seconds: Math.round((now - d.lastSeenAt) / 1000),
+    };
+    state.drops.push(drop);
+    if (state.drops.length > T.MAX_KEPT_DROPS) state.drops.splice(0, state.drops.length - T.MAX_KEPT_DROPS);
+    console.warn(`[DEVICE-SYNC] Machine was silent for ${drop.seconds}s (${drop.from} → ${drop.to})`);
+  }
+  d.lastSeenAt = now;
   d.ip = ip || d.ip;
   if (info) {
     // "Ver 8.0.4.2,187,191,689,192.168.1.71,..." = firmware, users, fingerprints, scans, LAN IP
@@ -599,6 +614,17 @@ function getStatus(sn = primaryDevice()) {
       : null,
     pendingDeletes: open.filter((c) => c.kind === 'delete').map(publicCommand),
     pendingCommands: open.length,
+    connection: connectionHistory(),
+  };
+}
+
+// Times the machine went quiet since the server started (kept in memory only).
+function connectionHistory() {
+  return {
+    trackingSince: new Date(state.bootedAt).toISOString(),
+    dropThresholdSeconds: Math.round(T.DROP_MS / 1000),
+    drops: state.drops.slice(-30).reverse(),
+    totalDrops: state.drops.length,
   };
 }
 
@@ -614,6 +640,7 @@ module.exports = {
   handleUpload,
   noteUnknownScan,
   startFullSync,
+  connectionHistory,
   queueDeletes,
   getCommands,
   getStatus,

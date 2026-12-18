@@ -309,6 +309,13 @@ export default function DevicePage() {
           {device.lastSeenAt ? `Last contact ${ago(device.lastSeenAt)}` : 'No contact since the server started'}
           {device.reported?.users != null && ` · machine says ${plural(device.reported.users, 'user')}`}
         </span>
+        {device.connection && (
+          <span className="device-status-text">
+            {device.connection.totalDrops
+              ? `${plural(device.connection.totalDrops, 'connection drop')} since ${new Date(device.connection.trackingSince).toLocaleString()} · last: ${Math.round(device.connection.drops[0].seconds / 60) || '<1'} min silent, ${ago(device.connection.drops[0].to)}`
+              : `No connection drops since ${new Date(device.connection.trackingSince).toLocaleString()}`}
+          </span>
+        )}
         <span className="device-status-text">
           {reading
             ? (read.stage === 'by_pin'

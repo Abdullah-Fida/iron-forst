@@ -36,13 +36,15 @@ router.get('/feed', (req, res) => {
     'X-Accel-Buffering': 'no', // nginx compatibility
   });
 
-  // Send an initial comment so the browser knows the connection is alive
-  res.write(':connected\n\n');
+  res.flushHeaders?.();
+  // Ask the browser to retry after 3 s if the connection drops, and send an
+  // initial comment so it knows the connection is alive
+  res.write('retry: 3000\n:connected\n\n');
 
-  // Keep-alive heartbeat every 25 seconds
+  // Keep-alive heartbeat every 15 seconds so proxies never see an idle line
   const heartbeat = setInterval(() => {
     res.write(':ping\n\n');
-  }, 25000);
+  }, 15000);
 
   // Listen for scan events scoped to this gym
   const events = req.app.locals.events;
